@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Whisk Automator",
+  "version": "1.0",
+  "description": "Automate batch image generation with Google Labs Whisk AI",
+  "permissions": [
+    "downloads",
+    "storage",
+    "scripting",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://labs.google.com/*",
+    "https://labs.google/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://labs.google.com/fx/tools/whisk/*",
+        "https://labs.google/fx/tools/whisk/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Whisk Automator"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}
