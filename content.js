@@ -28,6 +28,10 @@ class WhiskAutomatorContent {
             case 'checkPageReady':
                 sendResponse({ ready: this.isWhiskPageReady() });
                 break;
+            case 'collectAllImages':
+                await this.collectAllImages();
+                sendResponse({ success: true });
+                break;
         }
     }
 
@@ -234,7 +238,7 @@ class WhiskAutomatorContent {
 
             console.log('Capturing image for prompt:', prompt);
             
-            // Send the image URL to background script for download
+            // Send the image URL to background script for collection
             chrome.runtime.sendMessage({
                 action: 'downloadImage',
                 url: image.src,
@@ -253,6 +257,163 @@ class WhiskAutomatorContent {
 
     wait(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    async collectAllImages() {
+        try {
+            console.log('Collecting all generated images from page');
+            
+            // Find all generated images on the page
+            const images = this.findAllGeneratedImages();
+            
+            if (images.length === 0) {
+                throw new Error('No generated images found on page');
+            }
+
+            console.log(`Found ${images.length} images to collect`);
+
+            // Create and download ZIP file
+            await this.createAndDownloadZip(images);
+
+        } catch (error) {
+            console.error('Error collecting all images:', error);
+            chrome.runtime.sendMessage({
+                action: 'downloadError',
+                error: error.message
+            });
+        }
+    }
+
+    findAllGeneratedImages() {
+        const images = [];
+        
+        // Try multiple selectors to find all generated images
+        const selectors = [
+            'img[src*="googleusercontent.com"]',
+            'img[src*="googleapis.com"]',
+            'img[alt*="generated"]',
+            'img[alt*="Generated"]',
+            '[data-testid*="result"] img',
+            '[data-testid*="generated"] img'
+        ];
+
+        for (const selector of selectors) {
+            const foundImages = document.querySelectorAll(selector);
+            foundImages.forEach(img => {
+                if (img.complete && img.naturalWidth > 200 && img.naturalHeight > 200) {
+                    // Avoid duplicates
+                    if (!images.some(existing => existing.src === img.src)) {
+                        images.push(img);
+                    }
+                }
+            });
+        }
+
+        // Fallback: look for any large images that might be results
+        if (images.length === 0) {
+            const allImages = document.querySelectorAll('img');
+            allImages.forEach(img => {
+                if (img.complete && 
+                    img.naturalWidth > 300 && 
+                    img.naturalHeight > 300 && 
+                    img.src.includes('http') &&
+                    !img.src.includes('icon') &&
+                    !img.src.includes('logo')) {
+                    images.push(img);
+                }
+            });
+        }
+
+        return images;
+    }
+
+    async createAndDownloadZip(images) {
+        try {
+            // We'll use JSZip library - need to inject it first
+            await this.loadJSZip();
+            
+            const zip = new JSZip();
+            const imagePromises = [];
+
+            // Add each image to the ZIP
+            for (let i = 0; i < images.length; i++) {
+                const img = images[i];
+                const promise = this.addImageToZip(zip, img, i + 1);
+                imagePromises.push(promise);
+            }
+
+            // Wait for all images to be processed
+            await Promise.all(imagePromises);
+
+            // Generate ZIP file
+            const zipBlob = await zip.generateAsync({ type: 'blob' });
+            
+            // Create download link
+            const url = URL.createObjectURL(zipBlob);
+            const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const filename = `whisk-generated-images-${timestamp}.zip`;
+
+            // Download the ZIP file
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+
+            // Clean up
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+            console.log(`Downloaded ${images.length} images as ${filename}`);
+            chrome.runtime.sendMessage({
+                action: 'downloadComplete',
+                count: images.length,
+                filename: filename
+            });
+
+        } catch (error) {
+            throw new Error(`Failed to create ZIP: ${error.message}`);
+        }
+    }
+
+    async loadJSZip() {
+        return new Promise((resolve, reject) => {
+            if (window.JSZip) {
+                resolve();
+                return;
+            }
+
+            const script = document.createElement('script');
+            script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+            script.onload = resolve;
+            script.onerror = () => reject(new Error('Failed to load JSZip library'));
+            document.head.appendChild(script);
+        });
+    }
+
+    async addImageToZip(zip, img, index) {
+        try {
+            // Convert image to blob
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+            
+            ctx.drawImage(img, 0, 0);
+            
+            return new Promise((resolve) => {
+                canvas.toBlob((blob) => {
+                    const filename = `whisk-image-${String(index).padStart(3, '0')}.png`;
+                    zip.file(filename, blob);
+                    resolve();
+                }, 'image/png');
+            });
+        } catch (error) {
+            console.error(`Error adding image ${index} to ZIP:`, error);
+            // Continue with other images even if one fails
+            return Promise.resolve();
+        }
     }
 }
 

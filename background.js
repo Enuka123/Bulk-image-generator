@@ -4,6 +4,7 @@ class WhiskAutomatorBackground {
         this.queue = [];
         this.processingInterval = null;
         this.csvData = ['prompt,filename,timestamp,status'];
+        this.imageUrls = []; // Store image URLs for later download
         this.isProcessing = false;
         this.processedCount = 0;
         this.totalCount = 0;
@@ -41,7 +42,11 @@ class WhiskAutomatorBackground {
                 sendResponse({ success: true });
                 break;
             case 'downloadImage':
-                await this.downloadImage(message.url, message.prompt);
+                await this.collectImageUrl(message.url, message.prompt);
+                sendResponse({ success: true });
+                break;
+            case 'downloadAllImages':
+                await this.downloadAllImagesAsZip();
                 sendResponse({ success: true });
                 break;
             case 'exportCsv':
@@ -59,7 +64,7 @@ class WhiskAutomatorBackground {
         }
     }
 
-    async startProcessing(prompts, delay) {
+    startProcessing(prompts, delay) {
         if (this.isProcessing) {
             console.log('Already processing, ignoring start request');
             return;
@@ -68,11 +73,12 @@ class WhiskAutomatorBackground {
         this.queue = [...prompts];
         this.totalCount = prompts.length;
         this.processedCount = 0;
+        this.imageUrls = []; // Reset image collection
         this.currentDelay = (delay || 10) * 1000;
         this.isProcessing = true;
 
         // Save processing state
-        await this.saveState();
+        this.saveState();
 
         console.log(`Starting processing of ${this.totalCount} prompts with ${delay}s delay`);
         
@@ -155,31 +161,69 @@ class WhiskAutomatorBackground {
         }
     }
 
-    async downloadImage(imageUrl, prompt) {
+    async collectImageUrl(imageUrl, prompt) {
         try {
-            console.log('Downloading image for prompt:', prompt);
+            console.log('Collecting image URL for prompt:', prompt);
             
-            // Generate unique filename
-            const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-            const filename = `whisk_${timestamp}_${this.processedCount}.png`;
-
-            // Download the image
-            const downloadId = await chrome.downloads.download({
+            // Store the image URL and metadata
+            const timestamp = new Date().toISOString();
+            const filename = `whisk_${this.processedCount}_${timestamp.replace(/[:.]/g, '-')}.png`;
+            
+            this.imageUrls.push({
                 url: imageUrl,
-                filename: `whisk-automator/${filename}`
+                prompt: prompt,
+                filename: filename,
+                timestamp: timestamp
             });
 
-            console.log('Download started:', downloadId);
-
             // Log to CSV
-            const csvTimestamp = new Date().toISOString();
-            this.csvData.push(`"${this.escapeCSV(prompt)}","${filename}","${csvTimestamp}","success"`);
-
+            this.csvData.push(`"${this.escapeCSV(prompt)}","${filename}","${timestamp}","collected"`);
+            
             await this.saveState();
 
         } catch (error) {
-            console.error('Error downloading image:', error);
+            console.error('Error collecting image URL:', error);
             this.handleCaptureError(error.message, prompt);
+        }
+    }
+
+    async downloadAllImagesAsZip() {
+        try {
+            console.log(`Downloading ${this.imageUrls.length} images as ZIP`);
+            
+            if (this.imageUrls.length === 0) {
+                this.broadcastToPopup({
+                    action: 'downloadError',
+                    error: 'No images to download'
+                });
+                return;
+            }
+
+            // Get the current active Whisk tab to collect images
+            const tabs = await chrome.tabs.query({ 
+                url: [
+                    'https://labs.google.com/fx/tools/whisk/*',
+                    'https://labs.google/fx/tools/whisk/*'
+                ]
+            });
+
+            if (tabs.length === 0) {
+                throw new Error('No Whisk tab found');
+            }
+
+            const activeTab = tabs[0];
+
+            // Ask content script to collect all current images
+            await chrome.tabs.sendMessage(activeTab.id, {
+                action: 'collectAllImages'
+            });
+
+        } catch (error) {
+            console.error('Error downloading images as ZIP:', error);
+            this.broadcastToPopup({
+                action: 'downloadError',
+                error: error.message
+            });
         }
     }
 

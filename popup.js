@@ -15,6 +15,7 @@ class WhiskAutomatorPopup {
             startBtn: document.getElementById('start'),
             stopBtn: document.getElementById('stop'),
             exportBtn: document.getElementById('exportCsv'),
+            downloadZipBtn: document.getElementById('downloadZip'),
             status: document.getElementById('status'),
             progress: document.getElementById('progress'),
             progressFill: document.getElementById('progressFill'),
@@ -29,6 +30,7 @@ class WhiskAutomatorPopup {
         this.elements.startBtn.addEventListener('click', () => this.startProcessing());
         this.elements.stopBtn.addEventListener('click', () => this.stopProcessing());
         this.elements.exportBtn.addEventListener('click', () => this.exportCsv());
+        this.elements.downloadZipBtn.addEventListener('click', () => this.downloadAllImages());
 
         // Listen for messages from background script
         chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -126,6 +128,16 @@ class WhiskAutomatorPopup {
         }
     }
 
+    downloadAllImages() {
+        try {
+            chrome.runtime.sendMessage({ action: 'downloadAllImages' });
+            this.updateStatus('Preparing image download...', 'running');
+        } catch (error) {
+            console.error('Error downloading images:', error);
+            this.updateStatus('Error downloading images', 'error');
+        }
+    }
+
     handleMessage(message, sender, sendResponse) {
         switch (message.action) {
             case 'updateProgress':
@@ -135,12 +147,19 @@ class WhiskAutomatorPopup {
                 this.isProcessing = false;
                 this.updateUI();
                 this.updateStatus(`Completed! Processed ${message.total} prompts`, 'idle');
+                this.elements.downloadZipBtn.classList.remove('hidden'); // Show download button
                 setTimeout(() => {
                     this.elements.progress.classList.add('hidden');
                 }, 2000);
                 break;
             case 'processingError':
                 this.updateStatus(`Error: ${message.error}`, 'error');
+                break;
+            case 'downloadComplete':
+                this.updateStatus('Images downloaded successfully!', 'idle');
+                break;
+            case 'downloadError':
+                this.updateStatus(`Download error: ${message.error}`, 'error');
                 break;
         }
     }
